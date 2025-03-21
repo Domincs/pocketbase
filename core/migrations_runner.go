@@ -151,6 +151,7 @@ func (r *MigrationsRunner) Up() ([]string, error) {
 				// ignore empty Up action
 				if m.Up != nil {
 					if err := m.Up(txApp); err != nil {
+						fmt.Println(txApp)
 						return fmt.Errorf("Failed to apply migration %s: %w", m.File, err)
 					}
 				}
@@ -169,6 +170,14 @@ func (r *MigrationsRunner) Up() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Explicitly reload collections cache after successful migrations
+	if len(applied) > 0 {
+		if err := r.app.Bootstrap(); err != nil {
+			r.app.Logger().Warn("Failed to reload collections cache", "error", err)
+		}
+	}
+
 	return applied, nil
 }
 
@@ -249,7 +258,7 @@ func (r *MigrationsRunner) initMigrationsTable() error {
 	}
 
 	rawQuery := fmt.Sprintf(
-		"CREATE TABLE IF NOT EXISTS {{%s}} (file VARCHAR(255) PRIMARY KEY NOT NULL, applied INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS {{%s}} (file VARCHAR(255) PRIMARY KEY NOT NULL, applied BIGINT NOT NULL)",
 		r.tableName,
 	)
 
@@ -277,7 +286,7 @@ func (r *MigrationsRunner) isMigrationApplied(txApp App, file string) bool {
 func (r *MigrationsRunner) saveAppliedMigration(txApp App, file string) error {
 	_, err := txApp.DB().Insert(r.tableName, dbx.Params{
 		"file":    file,
-		"applied": time.Now().UnixMicro(),
+		"applied": time.Now().Unix(), // use Unix seconds instead of UnixMicro for better PostgreSQL compatibility
 	}).Execute()
 
 	return err
@@ -304,7 +313,7 @@ func (r *MigrationsRunner) lastAppliedMigrations(limit int) ([]string, error) {
 		Where(dbx.Not(dbx.HashExp{"applied": nil})).
 		AndWhere(dbx.HashExp{"file": names}).
 		// unify microseconds and seconds applied time for backward compatibility
-		OrderBy("substr(applied||'0000000000000000', 0, 17) DESC").
+		OrderBy("applied DESC").
 		AndOrderBy("file DESC").
 		Limit(int64(limit)).
 		Column(&files)

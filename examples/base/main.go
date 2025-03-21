@@ -1,15 +1,19 @@
 package main
 
 import (
+	"database/sql"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
+	_ "github.com/lib/pq"
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/examples/base/config"
 	"github.com/pocketbase/pocketbase/plugins/ghupdate"
 	"github.com/pocketbase/pocketbase/plugins/jsvm"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
@@ -17,7 +21,24 @@ import (
 )
 
 func main() {
-	app := pocketbase.New()
+	// Load database configuration
+	dbConfig, err := config.LoadDatabaseConfig()
+	if err != nil {
+		log.Fatal("Failed to load database configuration:", err)
+	}
+
+	// Initialize PocketBase with custom configuration
+	app := pocketbase.NewWithConfig(pocketbase.Config{
+		DefaultDataDir: "./pb_data",
+		DefaultDev:     true, // Enable development mode for verbose logging
+		DBConnect: func(dbPath string) (*dbx.DB, error) {
+			sqlDB, err := sql.Open("postgres", dbConfig.GetConnectionString())
+			if err != nil {
+				return nil, err
+			}
+			return dbx.NewFromDB(sqlDB, "postgres"), nil
+		},
+	})
 
 	// ---------------------------------------------------------------
 	// Optional plugin flags:

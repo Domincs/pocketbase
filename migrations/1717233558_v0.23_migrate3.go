@@ -11,11 +11,13 @@ import (
 // note: this migration will be deleted in future version
 
 func collectionIdChecksum(typ, name string) string {
-	return "pbc_" + strconv.FormatInt(int64(crc32.ChecksumIEEE([]byte(typ+name))), 10)
+	checksum := crc32.ChecksumIEEE([]byte(typ + name))
+	return "pbc_" + strconv.FormatUint(uint64(checksum), 10)
 }
 
 func fieldIdChecksum(typ, name string) string {
-	return typ + strconv.FormatInt(int64(crc32.ChecksumIEEE([]byte(name))), 10)
+	checksum := crc32.ChecksumIEEE([]byte(name))
+	return typ + strconv.FormatUint(uint64(checksum), 10)
 }
 
 // normalize system collection and field ids

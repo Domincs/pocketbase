@@ -28,61 +28,69 @@ func Register(
 
 func init() {
 	core.SystemMigrations.Register(func(txApp core.App) error {
-		if err := createParamsTable(txApp); err != nil {
-			return fmt.Errorf("_params exec error: %w", err)
-		}
+		// Ensure we're in a transaction
+		return txApp.RunInTransaction(func(txApp core.App) error {
+			// Create params table first
+			if err := createParamsTable(txApp); err != nil {
+				return fmt.Errorf("_params exec error: %w", err)
+			}
 
-		// -----------------------------------------------------------
+			// Create collections table
+			_, execerr := txApp.DB().NewQuery(`
+				CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
-		_, execerr := txApp.DB().NewQuery(`
-			CREATE TABLE {{_collections}} (
-				[[id]]         TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
-				[[system]]     BOOLEAN DEFAULT FALSE NOT NULL,
-				[[type]]       TEXT DEFAULT "base" NOT NULL,
-				[[name]]       TEXT UNIQUE NOT NULL,
-				[[fields]]     JSON DEFAULT "[]" NOT NULL,
-				[[indexes]]    JSON DEFAULT "[]" NOT NULL,
-				[[listRule]]   TEXT DEFAULT NULL,
-				[[viewRule]]   TEXT DEFAULT NULL,
-				[[createRule]] TEXT DEFAULT NULL,
-				[[updateRule]] TEXT DEFAULT NULL,
-				[[deleteRule]] TEXT DEFAULT NULL,
-				[[options]]    JSON DEFAULT "{}" NOT NULL,
-				[[created]]    TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL,
-				[[updated]]    TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL
-			);
+				-- Create an IMMUTABLE wrapper for uuid generation
+				CREATE OR REPLACE FUNCTION generate_uuid_v4_immutable()
+				RETURNS text
+				LANGUAGE SQL IMMUTABLE AS $$
+				  SELECT replace(uuid_generate_v4()::text, '-', '');
+				$$ ;
 
-			CREATE INDEX IF NOT EXISTS idx__collections_type on {{_collections}} ([[type]]);
-		`).Execute()
-		if execerr != nil {
-			return fmt.Errorf("_collections exec error: %w", execerr)
-		}
+				CREATE TABLE {{_collections}} (
+					"id"         TEXT PRIMARY KEY DEFAULT ('r' || substring(generate_uuid_v4_immutable(), 1, 14)) NOT NULL,
+					"system"     BOOLEAN DEFAULT FALSE NOT NULL,
+					"type"       TEXT DEFAULT 'base' NOT NULL,
+					"name"       TEXT UNIQUE NOT NULL,
+					"fields"     JSONB DEFAULT '[]'::jsonb NOT NULL,
+					"indexes"    JSONB DEFAULT '[]'::jsonb NOT NULL,
+					"listRule"   TEXT DEFAULT NULL,
+					"viewRule"   TEXT DEFAULT NULL,
+					"createRule" TEXT DEFAULT NULL,
+					"updateRule" TEXT DEFAULT NULL,
+					"deleteRule" TEXT DEFAULT NULL,
+					"options"    JSONB DEFAULT '{}'::jsonb NOT NULL,
+					"created"    TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+					"updated"    TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+				);
 
-		if err := createMFAsCollection(txApp); err != nil {
-			return fmt.Errorf("_mfas error: %w", err)
-		}
+				CREATE INDEX IF NOT EXISTS idx__collections_type ON "_collections" ("type");
+			`).Execute()
+			if execerr != nil {
+				return fmt.Errorf("_collections exec error: %w", execerr)
+			}
 
-		if err := createOTPsCollection(txApp); err != nil {
-			return fmt.Errorf("_otps error: %w", err)
-		}
+			// Create system collections in a specific order
+			collections := []struct {
+				name    string
+				creator func(core.App) error
+			}{
+				{"_mfas", createMFAsCollection},
+				{"_otps", createOTPsCollection},
+				{"_externalAuths", createExternalAuthsCollection},
+				{"_authOrigins", createAuthOriginsCollection},
+				{"_superusers", createSuperusersCollection},
+				{"users", createUsersCollection},
+			}
 
-		if err := createExternalAuthsCollection(txApp); err != nil {
-			return fmt.Errorf("_externalAuths error: %w", err)
-		}
+			// Create each collection and handle errors
+			for _, col := range collections {
+				if err := col.creator(txApp); err != nil {
+					return fmt.Errorf("%s error: %w", col.name, err)
+				}
+			}
 
-		if err := createAuthOriginsCollection(txApp); err != nil {
-			return fmt.Errorf("_authOrigins error: %w", err)
-		}
-
-		if err := createSuperusersCollection(txApp); err != nil {
-			return fmt.Errorf("_superusers error: %w", err)
-		}
-
-		if err := createUsersCollection(txApp); err != nil {
-			return fmt.Errorf("users error: %w", err)
-		}
-
-		return nil
+			return nil
+		})
 	}, func(txApp core.App) error {
 		tables := []string{
 			"users",
@@ -104,20 +112,38 @@ func init() {
 	})
 }
 
-func createParamsTable(txApp core.App) error {
-	_, execErr := txApp.DB().NewQuery(`
-		CREATE TABLE {{_params}} (
-			[[id]]      TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
-			[[value]]   JSON DEFAULT NULL,
-			[[created]] TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL,
-			[[updated]] TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL
+func createParamsTable(app core.App) error {
+	_, err := app.DB().NewQuery(`
+		CREATE TABLE IF NOT EXISTS {{_params}} (
+			[[id]]      TEXT PRIMARY KEY NOT NULL,
+			[[value]]   JSONB DEFAULT '{}'::jsonb NOT NULL,
+			[[created]] TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+			[[updated]] TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
 		);
 	`).Execute()
 
-	return execErr
+	return err
 }
 
 func createMFAsCollection(txApp core.App) error {
+	// Create the base table and index in a single operation
+	_, err := txApp.DB().NewQuery(`
+		CREATE TABLE {{_mfas}} (
+			"id"            TEXT PRIMARY KEY DEFAULT ('r' || substring(generate_uuid_v4_immutable(), 1, 14)) NOT NULL,
+			"collectionRef" TEXT NOT NULL,
+			"recordRef"     TEXT NOT NULL,
+			"method"        TEXT NOT NULL,
+			"created"       TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+			"updated"       TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_mfas_collectionRef_recordRef ON "_mfas" ("collectionRef", "recordRef");
+	`).Execute()
+	if err != nil {
+		return fmt.Errorf("failed to create _mfas table and index: %w", err)
+	}
+
+	// Set up the collection model
 	col := core.NewBaseCollection(core.CollectionNameMFAs)
 	col.System = true
 
@@ -151,7 +177,6 @@ func createMFAsCollection(txApp core.App) error {
 		OnCreate: true,
 		OnUpdate: true,
 	})
-	col.AddIndex("idx_mfas_collectionRef_recordRef", false, "collectionRef,recordRef", "")
 
 	return txApp.Save(col)
 }

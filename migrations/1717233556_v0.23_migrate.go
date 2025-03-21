@@ -16,8 +16,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// note: this migration will be deleted in future version
-
 func init() {
 	core.SystemMigrations.Register(func(txApp core.App) error {
 		// note: mfas and authOrigins tables are available only with v0.23
